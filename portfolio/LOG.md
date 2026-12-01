@@ -245,3 +245,42 @@ Lab write-ups, paste from the lesson's **Copy my write-ups as Markdown** button:
 **Risks, and what would change my mind:**
 
 **Next step:**
+
+## GENL 0001: Heat maps for attention weights (date: ____)
+
+**Setup:** `.venv-labs` (Python 3.12, torch ____, transformers ____), `labs/tools/attention_map.py`, eager attention, float32. Models: `Qwen/Qwen3-0.6B` (decoder), `distilbert-base-uncased` (encoder). Sentence: "The animal didn't cross the street because it was too tired." and the same ending in "wide". Raw data: `portfolio/data/genl-0001-attn.json`.
+
+| Check | Qwen3-0.6B | DistilBERT |
+|---|---|---|
+| Rows sum to 1 (min, max) | | |
+| Largest weight above the diagonal | | |
+| Share to the first token, all heads | | |
+| Best "it" → "animal" head and weight | | |
+| Same head, "…too wide." | | |
+
+Figures: `portfolio/figures/attn-qwen3-0.6b-L6-grid.png` (and any others worth keeping).
+
+Lab write-ups, paste from the lesson's **Copy my write-ups as Markdown** button:
+
+
+**One-line takeaway** (what a heat map can and can't tell you):
+
+## GENL 0002: Visualizing demographic bias in training data (date: ____)
+
+**Setup:** `.venv-labs` (pyarrow ____, matplotlib ____), `labs/tools/data_demographics.py`. Data: Bias in Bios (train, Parquet), wikitext-2 (train), AG News (train). Raw data: `portfolio/data/genl-0002-demographics.json`.
+
+| Check | My value |
+|---|---|
+| Overall female share (bios) | |
+| Jobs within 40–60% female (of 28) | |
+| Jobs within 35–65% female | |
+| Largest job, % of rows | |
+| She share: Wikipedia / News / Bios | |
+
+Figures: `portfolio/figures/demog-bios.png`, `portfolio/figures/demog-pronouns.png`.
+
+Lab write-ups, paste from the lesson's **Copy my write-ups as Markdown** button:
+
+
+**One-line takeaway** (what a balanced total can hide):
+

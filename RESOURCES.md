@@ -191,6 +191,29 @@ Vendor speed numbers ("up to 3.6x") are the vendor's own and rarely reproduce on
 - ✓ [Video: GPU MODE lecture 100, InferenceX](https://www.youtube.com/watch?v=sV0PJC1dOmM) and [InferenceX dashboard](https://inferencex.semianalysis.com/)
   How the industry benchmarks throughput vs interactivity across GPUs. Use for: capstone write-up.
 
+### NCA-GENL exam track (GENL lessons)
+- ✓ [NVIDIA, NCA-GENL exam page](https://www.nvidia.com/en-us/learn/certification/generative-ai-llm-associate/)
+  1 h, 50–60 MCQs, $125, valid 2 years; five domains with weights (checked 2026-10-26). The authority on what's examined.
+- ✓ [KodeKloud, NVIDIA Generative AI LLMs Associate Certification](https://learn.kodekloud.com/learn/courses/nvidia-generative-ai-llms-associate-certification)
+  The learner's paid course; one lesson per exam-style question. Its syllabus drives the GENL track (mapped in `assets/genl-data.js`). Claims are sometimes loose (e.g. heat maps show how a model "reasons"), so cite primary sources over it.
+- ✓ [3Blue1Brown, "Attention in transformers, step-by-step"](https://www.3blue1brown.com/lessons/attention) (Deep Learning ch. 6)
+  The clearest visual of the attention pattern, masking and the n² context cost. Draws the grid transposed (columns sum to 1). Primary source for GENL 1.
+- ✓ [Jay Alammar, "The Illustrated Transformer"](https://jalammar.github.io/illustrated-transformer/)
+  The "it" → "animal" example and the softmax-sums-to-1 explanation.
+- ✓ [Google Research blog, "Transformer: A Novel Neural Network Architecture…" (Uszkoreit, 2017)](https://research.google/blog/transformer-a-novel-neural-network-architecture-for-language-understanding/)
+  The original "animal … tired / street … wide" coreference example with an encoder attention picture.
+- ✓ Papers: [Xiao et al. 2023, attention sinks / StreamingLLM](https://arxiv.org/abs/2309.17453); [Clark et al. 2019, "What Does BERT Look At?"](https://arxiv.org/abs/1906.04341); [Jain & Wallace 2019, "Attention is not Explanation"](https://arxiv.org/abs/1902.10186) and the reply [Wiegreffe & Pinter 2019](https://arxiv.org/abs/1908.04626); [Dao et al. 2022, FlashAttention](https://arxiv.org/abs/2205.14135) (IO-aware tiling; don't claim "linear memory" from the abstract).
+- ✓ [Touvron et al. 2023, "Llama 2", §4.1 Safety in Pretraining](https://arxiv.org/abs/2307.09288) (pp. 20–21, Table 9)
+  A model maker's own demographic analysis of 2T pretraining tokens: he pronouns in 50.73% of docs vs she 28.45%; HolisticBias descriptors (dropped "straight", "white", "black"); Western skew. Primary source for GENL 2.
+- ✓ [De-Arteaga et al. 2019, "Bias in Bios"](https://arxiv.org/abs/1901.09451) (FAT* 2019) · data: [LabHC/bias_in_bios](https://huggingface.co/datasets/LabHC/bias_in_bios)
+  397k bios, 28 jobs, gender from pronouns (the authors call the binary a simplification that erases people). TPR gaps track each job's gender imbalance. Load the `refs/convert/parquet` branch, never the pickles.
+- ✓ [Gebru et al., "Datasheets for Datasets"](https://arxiv.org/abs/1803.09010) (CACM 2021)
+  Document a dataset's motivation, composition and collection; the idea behind HF dataset cards.
+- ✓ KodeKloud lesson "Visualizing Demographic Bias in Training Data" (Data Analysis module)
+  Exam answer: stacked bar of demographic distribution; distractors embedding scatter, loss curve, co-occurrence heat map. Mentions NER for extraction; points to IBM's AI ethics material for bias detection.
+- ✓ [BertViz](https://github.com/jessevig/bertviz)
+  Head, model and neuron views of attention in Jupyter/Colab (`output_attentions=True`). The standard tool the exam may name.
+
 ### Free courses (cross-cutting)
 - ✓ [Stanford CS336 (2026)](https://cs336.stanford.edu/): L5 GPUs, L6 kernels/Triton, L10 inference. Heavy, use selectively.
 - ✓ [GPU MODE lectures](https://github.com/gpu-mode/lectures): L12 FlashAttention, L22 speculative decoding, L35 SGLang, L58 disaggregation, L73 quantization.

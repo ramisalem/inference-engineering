@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NCA-GENL Exam Track</title>
+<link rel="stylesheet" href="../assets/course.css">
+<style>
+  .weights { display: grid; gap: .35rem; margin: .8rem 0 1.4rem; font-family: var(--sans); font-size: .82rem; }
+  .weights div { display: grid; grid-template-columns: minmax(9rem, 15rem) 1fr 2.6rem; gap: .6rem; align-items: center; }
+  .weights i { display: block; height: .7rem; border-radius: 3px; background: var(--lab-rule); }
+  .weights b { text-align: right; font-variant-numeric: tabular-nums; }
+  .topic-table td:first-child { width: 1.6rem; }
+  .topic-table td { font-size: .86rem; }
+  .done-mark { color: var(--ok); font-family: var(--sans); font-weight: 700; }
+  .todo-mark { color: var(--faint); font-family: var(--sans); }
+  .gap { color: var(--faint); font-family: var(--sans); font-size: .78rem; }
+</style>
+</head>
+<body data-root="../">
+<div class="page">
+  <nav class="topnav">
+    <span class="brand">Inference Engineering</span>
+    <a href="syllabus.html">Syllabus</a>
+    <a href="schedule.html">Schedule</a>
+    <a href="nca-genl.html">NCA-GENL</a>
+    <a href="../lessons/genl-0001-attention-heatmaps.html">GENL 1</a>
+    <a href="../lessons/genl-0002-demographic-bias.html">GENL 2</a>
+    <button class="theme-toggle" type="button"></button>
+  </nav>
+
+  <article>
+    <span class="eyebrow">Reference · exam track</span>
+    <h1>NCA-GENL</h1>
+    <p class="subtitle">The NVIDIA Generative AI LLMs associate exam: what it covers, where each topic is taught, and the facts to have cold on exam day.</p>
+    <p id="exam-facts" class="muted"></p>
+
+    <h2>Domains and weights</h2>
+    <p>From NVIDIA's exam page.<span class="sn-ref"></span><span class="sidenote" id="exam-src"></span> Weight is the share of questions, so Core ML and Software Development together are over half the exam.</p>
+    <div class="weights" id="weights"></div>
+
+    <h2>Cheat sheet</h2>
+    <p>One card per GENL lesson. Read these the night before, and redo each lesson's exercises a few days apart.</p>
+    <div class="ref-grid">
+      <div class="ref-card">
+        <h3>Attention heat maps <span class="pill core">GENL 1</span></h3>
+        <p><strong>Shape:</strong> one n×n matrix per head per layer. Row = query (the token looking), column = key (the token looked at).</p>
+        <p><strong>Each row sums to 1</strong> (softmax). The formula is softmax(QKᵀ/√d<sub>k</sub>)·V.</p>
+        <p><strong>Right chart for it: heat map.</strong> Bar = one-to-many, line = trends over time, scatter = two numeric variables. None shows all pairs at once.</p>
+        <p><strong>Decoder</strong> (GPT, Llama, Qwen): lower triangle, zeros above the diagonal. <strong>Encoder</strong> (BERT): full square.</p>
+        <p><strong>Bright first column</strong> = attention sink, not meaning.</p>
+        <p><strong>Get the weights:</strong> <code>attn_implementation="eager"</code> + <code>output_attentions=True</code>. SDPA/FlashAttention never store the matrix. Tool: BertViz.</p>
+        <p><strong>Caveat:</strong> attention shows where a head looks, not why the model decided. Different maps can give the same output.</p>
+      </div>
+      <div class="ref-card">
+        <h3>Demographic bias in data <span class="pill core">GENL 2</span></h3>
+        <p><strong>"Which groups are underrepresented?"</strong> → <strong>stacked bar chart of demographic distribution</strong>, one bar per slice or source.</p>
+        <p><strong>Wrong answers:</strong> embedding scatter = meaning; loss curve = training progress; co-occurrence heat map = which words are <em>linked</em> (association, not representation).</p>
+        <p><strong>A balanced total hides slices.</strong> Bias in Bios: 46% female overall, only 6 of 28 jobs within 40–60% (rapper 10%, dietitian 93%).</p>
+        <p><strong>100% bars hide size:</strong> print n by every bar, or show counts. Small groups give noisy shares.</p>
+        <p><strong>Compared to what?</strong> Parity, the population, or your users. Choosing the reference is a team decision.</p>
+        <p><strong>Proxies</strong> (pronouns, names, NER, identity words) see only what's written. Binary labels erase people; "they" is mostly plural.</p>
+        <p><strong>Llama 2 §4.1:</strong> he in 50.7% of docs, she in 28.5%. Read the model card's data section when choosing a model; slice evals by group.</p>
+      </div>
+    </div>
+
+    <h2>The syllabus, mapped</h2>
+    <p>The <a id="kk-link" href="#">KodeKloud course</a> follows NVIDIA's five domains topic by topic. <span id="kk-progress"></span> For each topic: ✓ if you've done it on KodeKloud, the GENL lesson that teaches it here, and the main-course lessons that go deeper. A <span class="gap">gap</span> means only KodeKloud covers it so far. Ask your teacher for a GENL lesson on any of them.</p>
+    <div id="modules"></div>
+
+    <div class="ask">
+      <span class="box-label">How this track works</span>
+      <p>GENL lessons are short, exam-shaped and written one at a time, when you ask for a topic. They use the same lab venv as the main course. Where a main-course lesson already teaches a topic in depth, the GENL lesson links to it instead of repeating it.</p>
+    </div>
+  </article>
+</div>
+<script src="../assets/course-data.js"></script>
+<script src="../assets/genl-data.js"></script>
+<script>
+  (function () {
+    var G = window.GENL, C = window.COURSE;
+    if (!G) return;
+    var esc = function (s) { var d = document.createElement("div"); d.textContent = s; return d.innerHTML; };
+    document.getElementById("exam-facts").textContent = G.exam.name + " (" + G.exam.code + "): " + G.exam.facts + ".";
+    document.getElementById("exam-src").innerHTML = 'NVIDIA, <a href="' + G.exam.url + '">' + esc(G.exam.name) + "</a>, checked " + G.exam.checked + ". Prices and formats change; check again before booking.";
+    document.getElementById("kk-link").href = G.course.url;
+    document.getElementById("kk-progress").textContent = "Your progress: " + G.course.progress + ".";
+    document.getElementById("weights").innerHTML = G.modules.map(function (m) {
+      return "<div><span>" + esc(m.title) + '</span><i style="width:' + (m.weight / 30 * 100) + '%"></i><b>' + m.weight + "%</b></div>";
+    }).join("");
+    var mainLesson = function (n) {
+      var l = C && C.lessons.find(function (x) { return x.n === n; });
+      if (!l) return "L" + n;
+      var t = esc("Lesson " + n + ": " + l.title);
+      return l.ready ? '<a href="../lessons/' + l.slug + '.html" title="' + t + '">L' + n + "</a>" : '<span title="' + t + ' (not written yet)">L' + n + "</span>";
+    };
+    var genlLesson = function (slug) {
+      var l = G.lessons.find(function (x) { return x.slug === slug; });
+      if (!l) return "";
+      return l.ready ? '<a href="../lessons/' + l.slug + '.html">GENL ' + l.n + "</a>" : "GENL " + l.n;
+    };
+    document.getElementById("modules").innerHTML = G.modules.map(function (m) {
+      var done = m.topics.filter(function (t) { return t.kk; }).length;
+      var rows = m.topics.map(function (t) {
+        var here = [];
+        if (t.genl) here.push(genlLesson(t.genl));
+        if (t.main) here.push(t.main.map(mainLesson).join(", "));
+        return "<tr><td>" + (t.kk ? '<span class="done-mark" title="done on KodeKloud">✓</span>' : '<span class="todo-mark">·</span>') + "</td><td>" + esc(t.title) + "</td><td>" + (here.join(" · ") || '<span class="gap">gap</span>') + "</td></tr>";
+      }).join("");
+      return "<h3>" + esc(m.title) + ' <span class="pill">' + m.weight + "% of exam</span> <span class=\"pill light\">" + done + "/" + m.topics.length + " done</span></h3>" +
+        '<div class="table-wrap"><table class="topic-table"><thead><tr><th></th><th>Topic</th><th>Taught here</th></tr></thead><tbody>' + rows + "</tbody></table></div>";
+    }).join("");
+  })();
+</script>
+<script src="../assets/components.js"></script>
+</body>
+</html>

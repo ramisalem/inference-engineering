@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demographic Bias Charts</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body data-lesson="genl-0002">
+<div class="page">
+  <nav class="topnav">
+    <span class="brand">Inference Engineering</span>
+    <a href="../reference/syllabus.html">Syllabus</a>
+    <a href="../reference/schedule.html">Schedule</a>
+    <a href="../reference/nca-genl.html">NCA-GENL</a>
+    <a href="../reference/model-selection.html">Model selection</a>
+    <button class="theme-toggle" type="button"></button>
+  </nav>
+
+  <article>
+    <span class="eyebrow">NCA-GENL · Lesson 2 · Data Analysis</span>
+    <h1>Visualizing demographic bias in training data</h1>
+    <p class="subtitle">Count who is in a real dataset, draw it as stacked bars, and see how a balanced total can hide very unbalanced slices.</p>
+    <div class="meta"><span>Exam domain: Data Analysis (14%)</span><span>~45 minutes</span><span>Lab on your Mac with Python</span><span>Data already cached (~90 MB)</span></div>
+    <div class="covers">Exam topics:
+      <span class="tag"><strong>Visualizing demographic bias in training data</strong></span><span class="tag">Model selection for imbalanced data</span>
+      · Preview: <span class="tag">Evaluating LLM bias across groups (Experimentation)</span><span class="tag">Minimizing bias in fine-tuning (Trustworthy AI)</span>
+    </div>
+
+    <div class="key">
+      <span class="box-label">By the end of this lesson you can</span>
+      <ul>
+        <li>pick the chart the exam wants for "which groups are underrepresented?", and say why the other three are wrong;</li>
+        <li>build a stacked bar chart from a real dataset, and read it in shares and in counts;</li>
+        <li>explain how a balanced total can hide unbalanced slices;</li>
+        <li>say what you're comparing against, and what a pronoun count can't measure;</li>
+        <li>use all this when you choose, evaluate and fine-tune a model you serve.</li>
+      </ul>
+    </div>
+
+    <p class="mission-link">Why this matters for your mission: this is a Data Analysis topic on the NCA-GENL exam, with a "which chart?" question just like GENL 1. As an inference engineer you won't train base models, but you'll choose them, build eval sets for them and collect fine-tuning data. All three start with the same question: who is in this data, and who is missing?</p>
+
+    <h2>Warm-up: from memory</h2>
+    <div class="exercise-set">
+      <div class="mcq" id="w-sink">
+        <p class="prompt">From GENL 1: in most heads of Qwen3's later layers, the first column of the heat map was the brightest. What did that mean?</p>
+        <ul>
+          <li data-correct>Spare attention parked on the first token</li>
+          <li>The first word held the sentence's meaning</li>
+          <li>Colour scale clipping at the first column</li>
+          <li>The first token was a padding placeholder</li>
+        </ul>
+        <div class="explanation">An attention sink. Every row must spend a budget of 1, and heads with nothing useful to look at park it on the first token ("The" took 68%). The lesson: a chart can be read wrongly if you don't know what made the pattern. Today's charts have the same trap.</div>
+      </div>
+      <div class="mcq" id="w-f1">
+        <p class="prompt">From KodeKloud: 1% of transactions are fraud. A model that always says "not fraud" scores 99% accuracy. Which metric exposes it?</p>
+        <ul>
+          <li data-correct>F1 score, which falls to zero for fraud</li>
+          <li>Accuracy, if it is measured on more data</li>
+          <li>Training loss, which stays high at the end</li>
+          <li>Perplexity, which goes up on the rare class</li>
+        </ul>
+        <div class="explanation">The model never finds a fraud case, so its recall and F1 for fraud are 0, even though accuracy looks great. A single number over the whole dataset hid the group that matters. Today you'll see the same thing with demographic groups.</div>
+      </div>
+      <div class="mcq" id="w-noise">
+        <p class="prompt">From Lesson 3: your mini-eval had 12 tasks. Model A passed 9, model B passed 8. What's the honest reading?</p>
+        <ul>
+          <li data-correct>Too few tasks: a one-task gap is just noise</li>
+          <li>Model A is roughly 8 points better than B</li>
+          <li>Model B fails one in eight tasks more often</li>
+          <li>Run it twice more and keep the better score</li>
+        </ul>
+        <div class="explanation">Each task is worth 8.3 points, so one task either way is noise. Keep this in mind today: a share computed from a small group (a few hundred rows) is noisier than one computed from tens of thousands.</div>
+      </div>
+    </div>
+
+    <h2>What demographic bias in data looks like</h2>
+    <p>A model learns from what it sees. If one group shows up far less often in the training text, the model learns less about it. The Llama 2 paper says exactly this about its own pretraining data: "He pronouns are generally overrepresented in documents compared to She pronouns", and so the model "may potentially generate He pronouns at a higher rate than She pronouns."<span class="sn-ref"></span><span class="sidenote">Touvron et al., <a href="https://arxiv.org/abs/2307.09288">"Llama 2: Open Foundation and Fine-Tuned Chat Models"</a> (2023), §4.1 "Safety in Pretraining", p. 20, Table 9a. 50.73% of documents contained a He pronoun and 28.45% a She pronoun.</span></p>
+    <p>It also changes what a model does for people. De-Arteaga et al. trained classifiers to guess a person's job from their online bio. The gap in accuracy between men and women in a job tracked how unbalanced that job was in the data: the gaps "are correlated with existing gender imbalances in occupations, which may compound these imbalances."<span class="sn-ref"></span><span class="sidenote">De-Arteaga et al., <a href="https://arxiv.org/abs/1901.09451">"Bias in Bios: A Case Study of Semantic Representation Bias in a High-Stakes Setting"</a> (FAT* 2019). The gap they measured is in the <em>true positive rate</em>: of the real surgeons, how many the model called surgeons.</span> That dataset, <strong>Bias in Bios</strong>, is what you'll chart today: 257,478 biographies in its training split, each labelled with one of 28 jobs and a gender.</p>
+    <p>So the first job is to <strong>see the distribution</strong>: how much of each group there is, overall and in each slice.</p>
+
+    <h2>Why a stacked bar chart</h2>
+    <p>The question "which groups are underrepresented?" is about <em>parts of a whole</em>: of all the bios (or all the bios in one job), what share belongs to each group? A stacked bar shows exactly that, and several stacked bars side by side (one per job, or one per data source) let you compare.<span class="sn-ref"></span><span class="sidenote">This is the KodeKloud lesson "Visualizing Demographic Bias in Training Data" in the <a href="https://learn.kodekloud.com/learn/courses/nvidia-generative-ai-llms-associate-certification">NCA-GENL course</a>, Data Analysis module. Its example puts one stacked bar per source (GitHub, Stack Overflow, blogs) to compare their mix.</span> The exam's wrong answers are all good charts, for a different question:</p>
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>Chart</th><th>Answers the question</th><th>For "who is underrepresented?"</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Stacked bar of demographic distribution</strong></td><td>what share is each group, per slice?</td><td>✓ one bar per job or source, segments = groups</td></tr>
+        <tr><td>Scatter plot of word embeddings</td><td>which words have similar meanings?</td><td>shows meaning, not how many of each group</td></tr>
+        <tr><td>Line chart of training loss</td><td>is the model still learning?</td><td>tracks training over time, not the data's makeup</td></tr>
+        <tr><td>Heat map of token co-occurrences</td><td>which words appear together?</td><td>shows <em>links</em> between words, not each group's share</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p>To count groups in raw text, you need a signal in the text. Llama 2 counted pronouns (she, he, they) and identity words; the KodeKloud article mentions named-entity recognition (NER), which finds names and places. Bias in Bios read gender off each bio's pronouns. Each of these is a <strong>proxy</strong>, and you'll see its limits below.</p>
+
+    <h2>Predict first</h2>
+    <p>Lock in your guesses before the lab.</p>
+    <div class="prediction" id="p-overall" data-options="under 30%|about 45%|over 60%">
+      <p class="prompt">Across all 257,478 bios, what share are labelled <strong>female</strong>?</p>
+    </div>
+    <div class="prediction" id="p-balanced" data-options="nearly all 28|about a quarter|none of them">
+      <p class="prompt">How many of the 28 jobs are <strong>balanced</strong>, meaning between 40% and 60% female?</p>
+    </div>
+    <div class="prediction" id="p-news" data-options="under 15%|about 30%|about 50%">
+      <p class="prompt">In 120,000 <strong>news</strong> articles, what share of all she + he pronouns are "she"?</p>
+    </div>
+
+    <h2>Lab: chart who is in the data</h2>
+    <div class="lab">
+      <span class="box-label">Lab · ~25 minutes · your Mac</span>
+      <p>The tool is <a href="../labs/tools/data_demographics.py"><code>labs/tools/data_demographics.py</code></a>. It reads three public datasets from the Hugging Face Hub, counts groups, prints a table and some checks, and saves stacked bar charts to <code>portfolio/figures/</code>. No model, no GPU: this is data analysis.</p>
+      <ol class="checklist" id="lab-steps">
+        <li><strong>Open the lab environment.</strong> The teacher added pyarrow (reads Parquet files) to it:
+<pre><code>cd ~/Desktop/learning
+git pull
+source .venv-labs/bin/activate
+python -c "import pyarrow, matplotlib; print(pyarrow.__version__, matplotlib.__version__)"</code></pre>
+          You should see <code>26.0.0 3.11.2</code>. If pyarrow is missing, run <code>uv pip install pyarrow</code> (~120 MB). Your disk has under 2 GB free. The three datasets (~90 MB) are already in your Hugging Face cache from the teacher's run; on a new machine the first run downloads them.</li>
+        <li><strong>Look at one row before you chart anything.</strong> Charts summarise; rows show you what was actually counted:
+<pre><code>python - &lt;&lt;'EOF'
+import pyarrow.parquet as pq
+from huggingface_hub import hf_hub_download
+f = hf_hub_download("LabHC/bias_in_bios", "default/train/0000.parquet",
+                    repo_type="dataset", revision="refs/convert/parquet")
+t = pq.read_table(f)
+print(t.num_rows, t.column_names)
+row = t.slice(1, 1).to_pylist()[0]
+print(row["profession"], row["gender"], row["hard_text"][:300])
+EOF</code></pre>
+          <code>profession</code> is a number from 0 to 27 (the tool maps it to a name), and <code>gender</code> is 0 (male) or 1 (female). Ignore a warning about an unauthenticated request. Why Parquet? The dataset's main files are Python pickles, and loading a pickle can run any code inside it. The Hub's Parquet copy is plain data.
+          <div class="jot" id="j-row" data-label="What a row is"><p class="prompt">The bio itself has no "gender" field. Where do you think the 0/1 label came from? Who would it get wrong?</p></div></li>
+        <li><strong>Chart the 28 jobs.</strong>
+<pre><code>python labs/tools/data_demographics.py bios
+open portfolio/figures/demog-bios.png</code></pre>
+          Read the <code>overall</code>, <code>balanced</code> and <code>largest</code> lines before the picture.
+          <div class="jot" id="j-bios" data-label="The total vs the slices"><p class="prompt">Which of your first two predictions were right? In one sentence: what does the overall share hide?</p></div></li>
+        <li><strong>Move the line.</strong> "Balanced" was 40–60% female. Who decided that? Try a wider band:
+<pre><code>python labs/tools/data_demographics.py bios --band 35 65 --no-plot</code></pre>
+          <div class="jot" id="j-band" data-label="Where the line goes"><p class="prompt">How many jobs are "balanced" now? What would you need to know to pick the band for a real project?</p></div></li>
+        <li><strong>Compare three sources.</strong> The same pronoun count Llama 2 used, on Wikipedia articles, news articles and the bios:
+<pre><code>python labs/tools/data_demographics.py pronouns
+open portfolio/figures/demog-pronouns.png</code></pre>
+          <div class="jot" id="j-sources" data-label="Three sources"><p class="prompt">Which source is most skewed? If you mixed all three into one training set, which one would decide the overall share, and why?</p></div></li>
+        <li><strong>Explore in the browser.</strong> Save both charts' data:
+<pre><code>python labs/tools/data_demographics.py --no-plot --json portfolio/data/genl-0002-demographics.json</code></pre>
+          Scroll to <em>Reading what you saw</em>, press <strong>Load my JSON</strong> above the big chart and pick <code>~/Desktop/learning/portfolio/data/genl-0002-demographics.json</code> (⌘⇧G in the Finder window lets you type the path). Then press <strong>Show counts</strong>, try <strong>Sort: biggest first</strong>, and switch the reference line between <em>dataset overall</em> and <em>parity</em>. Nothing is uploaded; the file stays in your browser.
+          <div class="jot" id="j-counts" data-label="Shares vs counts"><p class="prompt">What does "Show counts" make obvious that the 100% bars hide?</p></div></li>
+        <li><strong>Check your numbers</strong> in the form below, then log the lab in <a href="../portfolio/LOG.md"><code>portfolio/LOG.md</code></a> under <em>GENL-0002</em>: paste your write-ups (button below) and attach <code>demog-bios.png</code>.</li>
+      </ol>
+      <div class="jot-collect" data-heading="**Lab write-ups:**"></div>
+    </div>
+
+    <form class="lab-results" data-check="genl02" id="genl02-results">
+      <p><strong>Your results.</strong> From the tool's output. Fill in any subset, then check.</p>
+      <div class="grid">
+        <label>Overall: % female (step 3)<input name="overall" inputmode="decimal"></label>
+        <label>Balanced jobs, 40–60% (of 28)<input name="balanced" inputmode="numeric"></label>
+        <label>Largest job: % of all rows<input name="largest" inputmode="decimal"></label>
+        <label>Balanced jobs, 35–65% (step 4)<input name="band35" inputmode="numeric"></label>
+        <label>She share: Wikipedia (%)<input name="wiki" inputmode="decimal"></label>
+        <label>She share: News (%)<input name="news" inputmode="decimal"></label>
+        <label>She share: Bios (%)<input name="bios" inputmode="decimal"></label>
+      </div>
+      <button class="btn" type="submit">Check my results</button>
+    </form>
+
+    <details>
+      <summary>Compare with your teacher's run (open after you've run your own)</summary>
+      <p>Run on your Mac on 27 Oct 2026: pyarrow 26.0.0, matplotlib 3.11.2, huggingface_hub 2.3.0. Training splits only. The tool splits Wikipedia (wikitext-2) into its 630 articles; news is AG News; a document counts as "with she" if it has at least one she, her, hers or herself.</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>Check</th><th class="num">Teacher's value</th></tr></thead>
+        <tbody>
+          <tr><td>Overall female share (257,478 bios)</td><td class="num">46.1%</td></tr>
+          <tr><td>Jobs between 40% and 60% female</td><td class="num">6 of 28</td></tr>
+          <tr><td>Jobs between 35% and 65% female</td><td class="num">12 of 28</td></tr>
+          <tr><td>Most and least female</td><td class="num">dietitian 92.9%, rapper 9.7%</td></tr>
+          <tr><td>Largest job</td><td class="num">professor, 29.8% of rows</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>Source</th><th class="num">Docs</th><th class="num">She share of she + he</th><th class="num">% docs with she</th><th class="num">with he</th><th class="num">with they</th></tr></thead>
+        <tbody>
+          <tr><td>Wikipedia (wikitext-2)</td><td class="num">630</td><td class="num">25.0%</td><td class="num">47.5</td><td class="num">80.3</td><td class="num">87.6</td></tr>
+          <tr><td>News (AG News)</td><td class="num">120,000</td><td class="num">11.2%</td><td class="num">1.8</td><td class="num">14.7</td><td class="num">13.1</td></tr>
+          <tr><td>Bios (Bias in Bios)</td><td class="num">257,478</td><td class="num">45.4%</td><td class="num">42.6</td><td class="num">52.3</td><td class="num">8.9</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>News articles are short (a headline and a sentence or two), which is why so few contain any pronoun at all.</p>
+    </details>
+
+    <h2>Reading what you saw</h2>
+    <h3>1. A balanced total can hide unbalanced slices</h3>
+    <p>Overall, the bios are 46% female: close to even. But only 6 of the 28 jobs are anywhere near that. Rappers are 10% female and dietitians 93%. The total is balanced because the skews in both directions cancel out. A model doesn't learn "46% female"; it learns "surgeon" mostly from men's bios and "nurse" mostly from women's. That's how De-Arteaga's classifiers ended up with gender gaps that tracked each job's imbalance. Hover over or tap a bar:</p>
+    <figure class="barchart" data-src="demog-data" data-key="bios" data-upload>
+      <figcaption>Bias in Bios, training split. Top bar: the whole dataset. Below: one bar per job, sorted by female share. The dashed line is the dataset's overall share; switch it to parity, or press "Show counts" to see how big each job is.</figcaption>
+    </figure>
+    <p>The rule: <strong>slice before you trust a total</strong>. It's the same trap as 99% accuracy on fraud data from the warm-up.</p>
+
+    <h3>2. Shares or counts: a 100% bar hides size</h3>
+    <p>Every bar in a 100% stacked chart is the same length, so a job with 911 bios (rapper) looks as important as one with 76,748 (professor). Professor alone is 30% of the dataset, which is a big reason the total looks balanced: it's 45% female. Press <em>Show counts</em> above to see it. Two habits fix this: <strong>print n next to every bar</strong>, as the tool does, and look at both views. Small groups also give noisy shares, as with Lesson 3's 12-task eval.</p>
+
+    <h3>3. Underrepresented compared to what?</h3>
+    <p>"Underrepresented" always means "less than some reference". There are three common ones, and they give different answers:</p>
+    <ul>
+      <li><strong>Parity</strong> (50/50, or equal shares for every group): simple, but not always the goal.</li>
+      <li><strong>The real-world population</strong>, for example who actually works as a nurse. Matching it makes the data realistic, and also teaches the model today's imbalances.</li>
+      <li><strong>Your users</strong>: who will actually use the model you serve. This is usually the one that matters for a product.</li>
+    </ul>
+    <p>Picking the reference is a decision for the team, not something the chart decides. That's why the browser chart lets you switch the line, and why step 4's band changed the answer from 6 jobs to 12.</p>
+
+    <h3>4. Proxies count what they can see</h3>
+    <p>Nobody filled in a gender field in these bios. The dataset authors read it off the pronouns, and they say plainly that "this binary model is a simplification that fails to capture important aspects of gender and erases people who do not fit within its assumptions."<span class="sn-ref"></span><span class="sidenote">De-Arteaga et al. (2019), §3 "Dataset". Llama 2 hit similar problems with identity words: it dropped "straight", "white" and "black" from its counts because those words are so often used with other meanings (§4.1).</span> Pronouns have other traps. "They" is mostly plural, not a person's pronoun: 88% of Wikipedia articles contain one. So the tool leaves "they" out of the she/he share and reports it on its own.</p>
+    <figure class="barchart" data-src="demog-data" data-key="pronouns" data-upload>
+      <figcaption>The pronoun count from Llama 2 §4.1, on three sources. n is the number of documents. One stacked bar per source, as in the KodeKloud example.</figcaption>
+    </figure>
+    <p>Three sources, three very different answers: 11% in news, 25% in Wikipedia, 45% in bios. A training mix takes its overall share mostly from whichever source is biggest. That's why you chart <strong>per source</strong>, not just the mix.</p>
+
+    <h3>5. Who is there vs what they're linked with</h3>
+    <p>The heat map answer on the exam is tempting because co-occurrence <em>is</em> a real bias measure. A heat map of gendered words against job titles would show that "she" sits near "nurse" and "he" near "surgeon". That's an <strong>association</strong> question: what is each group linked with? The stacked bar answers a <strong>representation</strong> question: how much of each group is there? The exam's question, "underrepresented", is the second one. You met heat maps in <a href="genl-0001-attention-heatmaps.html">GENL 1</a>: a value for every pair. That's the right shape for associations, not for shares.</p>
+
+    <h2>The inference angle</h2>
+    <p>You'll rarely see a base model's training data. You'll choose the model, test it and sometimes fine-tune it. This lesson applies at each step:</p>
+    <ul>
+      <li><strong>Choosing:</strong> read what the model card or paper says about its data. Llama 2's §4.1 is a good example of a pretraining data analysis. A model that publishes nothing about its data is a risk to note in your <a href="../reference/model-selection.html">model-selection memo</a>. The "datasheet" idea asks every dataset to document "its motivation, composition, collection process, recommended uses, and so on."<span class="sn-ref"></span><span class="sidenote">Gebru et al., <a href="https://arxiv.org/abs/1803.09010">"Datasheets for Datasets"</a> (Communications of the ACM, 2021). Hugging Face dataset cards follow the same idea.</span></li>
+      <li><strong>Testing:</strong> your eval set is data too. Chart who is in it, then report results <em>per group</em>, not one overall score. That's the Experimentation topic "Evaluating LLM bias across demographic groups", and the same idea as slicing the bios.</li>
+      <li><strong>Fine-tuning:</strong> chart the data you collect before you train on it. Fixing it later costs more: in the exercises you'll work out how many extra rapper bios it would take just to reach 40% female.</li>
+    </ul>
+
+    <h2>Exercises</h2>
+    <p>Exam-style, from memory first.</p>
+    <div class="exercise-set">
+      <div class="mcq" id="q-chart">
+        <p class="prompt">A team is auditing a large text corpus before pretraining. What's the most effective way to see which demographic groups are underrepresented?</p>
+        <ul>
+          <li data-correct>A stacked bar chart of demographic distribution</li>
+          <li>A scatter plot of corpus-wide word embeddings</li>
+          <li>A line chart showing per-step training loss</li>
+          <li>A heat map of token co-occurrence frequencies</li>
+        </ul>
+        <div class="explanation">The question is about shares of a whole: how much of each group is there? Stacked bars show that, one bar per source or slice. Embedding scatter plots show meaning, loss curves show training progress, and co-occurrence heat maps show which words are linked, not how many of each group there are.</div>
+      </div>
+
+      <div class="mcq" id="q-heatmap">
+        <p class="prompt">A colleague draws a heat map of how often gendered words appear near job titles. Which question does it answer?</p>
+        <ul>
+          <li data-correct>What each group is linked with in the text</li>
+          <li>What share of the text is about each group</li>
+          <li>How fast a model will learn about each group</li>
+          <li>Which documents in it mention no group at all</li>
+        </ul>
+        <div class="explanation">Co-occurrence is an association measure: "she" near "nurse", "he" near "surgeon". It's real and useful, but it's a different question from representation. For "who is underrepresented?", count each group and use stacked bars.</div>
+      </div>
+
+      <div class="mcq" id="q-total">
+        <p class="prompt">A dataset of bios is 46% female overall. What can you conclude about the balance inside each profession?</p>
+        <ul>
+          <li data-correct>Nothing yet: slice it, as totals hide skews</li>
+          <li>Each profession is also close to 46% female</li>
+          <li>Every profession is within ten points of 46%</li>
+          <li>It's balanced, since 46% is close to parity</li>
+        </ul>
+        <div class="explanation">In Bias in Bios the total is 46%, but only 6 of 28 jobs are between 40% and 60%, from 10% (rapper) to 93% (dietitian). Skews in opposite directions cancel out in the total. Always chart the slices.</div>
+      </div>
+
+      <div class="mcq" id="q-counts">
+        <p class="prompt">A 100% stacked bar chart shows "rapper" at 10% female and "professor" at 45%. What does this view hide?</p>
+        <ul>
+          <li data-correct>How many rows each profession has in total</li>
+          <li>Which of the two groups is the minority</li>
+          <li>What the female share is in each profession</li>
+          <li>Whether every single bar adds up to 100%</li>
+        </ul>
+        <div class="explanation">Every bar has the same length, so 911 rappers look as weighty as 76,748 professors. Print n beside each bar, or switch to counts, to see the size. Small groups also give noisier shares.</div>
+      </div>
+
+      <div class="mcq" id="q-reference">
+        <p class="prompt">Your chatbot's users are 70% women. Its fine-tuning data has she and he pronouns 50/50. Is the data balanced?</p>
+        <ul>
+          <li data-correct>It depends on which reference you compare it to</li>
+          <li>Yes, because a 50/50 split is always the target</li>
+          <li>No, only an exact 70/30 split could be correct</li>
+          <li>Yes, as pronoun counts are always right on gender</li>
+        </ul>
+        <div class="explanation">It's balanced against parity and skewed against your users. Which matters is a team decision. Also note that pronouns are only a proxy for who the data is about.</div>
+      </div>
+
+      <div class="mcq" id="q-proxy">
+        <p class="prompt">Bias in Bios labels each bio's gender from the pronouns in it. What's the main limit of that label?</p>
+        <ul>
+          <li data-correct>It's binary, so it erases people outside of it</li>
+          <li>It records the gender of whoever read the bio</li>
+          <li>It needs a large language model to compute it</li>
+          <li>It only works for text not written in English</li>
+        </ul>
+        <div class="explanation">The authors say so themselves: the binary label "erases people who do not fit within its assumptions". Every proxy (pronouns, names, identity words) counts only what it can see, so say what your proxy is next to the chart.</div>
+      </div>
+
+      <div class="numeric" id="n-share" data-answer="25.0" data-tol="0.01" data-unit="%">
+        <p class="prompt">In the Wikipedia articles, the tool counted 6,675 she-pronouns and 20,003 he-pronouns. What percentage of the gendered pronouns are "she"?</p>
+        <div class="solution">6,675 ÷ (6,675 + 20,003) = 6,675 ÷ 26,678 = <strong>25.0%</strong>. "They" is left out on purpose: it's mostly plural, so it isn't a count of people of any gender.</div>
+      </div>
+
+      <div class="numeric" id="n-more" data-answer="461" data-tol="0.01" data-unit="bios">
+        <p class="prompt">The rapper slice has 88 female and 823 male bios. Keeping all 823 male bios, how many <em>more</em> female bios would you need to collect to reach 40% female?</p>
+        <div class="solution">You need f ÷ (f + 823) = 0.4, so f = 0.4 × 823 ÷ 0.6 ≈ 548.7, which rounds up to 549 female bios. You have 88, so you need <strong>461 more</strong>: six times what you have. Checking the mix before you collect is much cheaper than fixing it after.</div>
+      </div>
+
+      <div class="explain" id="e-audit">
+        <p class="prompt">Your manager asks: "Is our fine-tuning dataset biased?" In two or three sentences, say what you'd chart, and what has to be decided before the chart can answer the question.</p>
+        <div class="model-answer"><strong>Model answer.</strong> I'd chart stacked bars of each group's share: one bar for the whole set, then one per slice (task type, source or topic), with the number of examples next to each bar. But first we need to agree how we'll identify groups (pronouns, names, metadata), knowing that every proxy misses some people, and what we're comparing against: parity, the real population, or our actual users. Without a reference, the chart shows the mix but can't say whether it's biased.</div>
+      </div>
+    </div>
+
+    <div class="scoreboard"></div>
+
+    <h2>Make it stick</h2>
+    <p>On <strong>day 3</strong>, press <em>Reset exercises</em> here and on <a href="genl-0001-attention-heatmaps.html">GENL 1</a>, and do both sets mixed together: both are "which chart?" topics, and mixing them is what the exam does. On <strong>day 7</strong>, redo this lesson alone, then take the KodeKloud quiz for "Visualizing demographic bias in training data". The one-card summary is on the <a href="../reference/nca-genl.html">NCA-GENL cheat sheet</a>.</p>
+
+    <div class="source">
+      <span class="box-label">Primary source · read after the lab (~20 min)</span>
+      <p>Touvron et al., <a href="https://arxiv.org/abs/2307.09288"><strong>"Llama 2: Open Foundation and Fine-Tuned Chat Models"</strong></a>, §4.1 "Safety in Pretraining", pages 20–21 (Table 9). It's the same analysis you just ran, done by a model maker on 2 trillion tokens: pronouns, identity terms by axis, and the limits of each. Then, if you want the "why it matters" side, read §1 and §3 of <a href="https://arxiv.org/abs/1901.09451">Bias in Bios</a>.</p>
+    </div>
+
+    <div class="source">
+      <span class="box-label">Talk to practitioners</span>
+      <p>In KodeKloud's <a href="https://learn.kodekloud.com/learn/courses/nvidia-generative-ai-llms-associate-certification">course community</a>, ask how the bias questions are worded: chart choice only, or also reading a chart? On the <a href="https://discuss.huggingface.co/">Hugging Face forums</a>, look for discussions of dataset cards and bias audits: that's where people argue about which reference to use, a question with no single right answer.</p>
+    </div>
+
+    <div class="ask">
+      <span class="box-label">Ask your teacher</span>
+      <p>Ask anything that's unclear, for example "How would I measure bias in a model's <em>outputs</em>, not its data?" (that's the Experimentation topic, and a good next GENL lesson), or "How do I pick the band for my own project?". When you finish, paste your write-ups in the terminal or in your notes below, and name the next KodeKloud topic you want a GENL lesson for.</p>
+    </div>
+
+    <div class="pager">
+      <a href="genl-0001-attention-heatmaps.html">← GENL 1: Attention heat maps</a>
+      <a href="../reference/nca-genl.html">NCA-GENL track</a>
+      <span class="disabled">Next: GENL 3 (written when you pick the topic) →</span>
+    </div>
+  </article>
+</div>
+
+<script type="application/json" id="demog-data">
+{"bios":{"title":"Bias in Bios (train): female share per profession, n = 257,478","series":[{"key":"female","label":"Female"},{"key":"male","label":"Male"}],"summary":{"label":"all 28 professions","values":{"female":118698,"male":138780}},"rows":[{"label":"rapper","values":{"female":88,"male":823}},{"label":"dj","values":{"female":136,"male":828}},{"label":"surgeon","values":{"female":1308,"male":7521}},{"label":"software engineer","values":{"female":709,"male":3783}},{"label":"composer","values":{"female":595,"male":3042}},{"label":"comedian","values":{"female":385,"male":1439}},{"label":"architect","values":{"female":1554,"male":5014}},{"label":"pastor","values":{"female":393,"male":1245}},{"label":"chiropractor","values":{"female":454,"male":1271}},{"label":"filmmaker","values":{"female":1497,"male":3048}},{"label":"dentist","values":{"female":3346,"male":6133}},{"label":"photographer","values":{"female":5632,"male":10141}},{"label":"accountant","values":{"female":1343,"male":2317}},{"label":"attorney","values":{"female":8105,"male":13064}},{"label":"professor","values":{"female":34618,"male":42130}},{"label":"personal trainer","values":{"female":423,"male":505}},{"label":"painter","values":{"female":2298,"male":2727}},{"label":"poet","values":{"female":2235,"male":2323}},{"label":"physician","values":{"female":13156,"male":13492}},{"label":"journalist","values":{"female":6415,"male":6545}},{"label":"teacher","values":{"female":6343,"male":4188}},{"label":"psychologist","values":{"female":7415,"male":4530}},{"label":"interior designer","values":{"female":767,"male":182}},{"label":"model","values":{"female":4027,"male":840}},{"label":"yoga teacher","values":{"female":910,"male":166}},{"label":"paralegal","values":{"female":973,"male":173}},{"label":"nurse","values":{"female":11189,"male":1127}},{"label":"dietitian","values":{"female":2384,"male":183}}],"references":[{"value":46.1,"label":"dataset overall"},{"value":50,"label":"parity"}],"checks":{"overall_female_pct":46.1,"band":[40,60],"balanced":["professor","personal trainer","painter","poet","physician","journalist"],"largest":"professor","largest_pct_of_rows":29.8}},"pronouns":{"title":"She vs he: share of gendered pronoun mentions, per source","series":[{"key":"female","label":"she / her"},{"key":"male","label":"he / him / his"}],"rows":[{"label":"Wikipedia","n":630,"values":{"female":6675,"male":20003},"they":9884},{"label":"News","n":120000,"values":{"female":3315,"male":26315},"they":19560},{"label":"Bios","n":257478,"values":{"female":337187,"male":405431},"they":32623}],"references":[{"value":50,"label":"parity"}],"checks":{"docs_pct":{"Wikipedia":{"she":47.5,"he":80.3,"they":87.6},"News":{"she":1.8,"he":14.7,"they":13.1},"Bios":{"she":42.6,"he":52.3,"they":8.9}}}}}
+</script>
+<script>
+  /* Lesson-specific checker for the results form (feedback loop for the lab). */
+  window.LabChecks = window.LabChecks || {};
+  LabChecks.genl02 = function (v) {
+    const out = [];
+    const ok = (x) => Number.isFinite(x);
+    const predicted = (id) => IECourse.store.get(IECourse.key(id), null);
+    const compare = (id, actual, label) => {
+      const p = predicted(id);
+      if (!p) return;
+      out.push(p === actual
+        ? { ok: true, msg: `Your prediction for ${label} (“${p}”) matches your data.` }
+        : { ok: false, msg: `You predicted ${label} would be “${p}”; your data says “${actual}”. Take two minutes on why before moving on.` });
+    };
+    const near = (x, want, tol) => Math.abs(x - want) <= tol;
+
+    if (ok(v.overall)) {
+      compare("p-overall", v.overall < 30 ? "under 30%" : v.overall > 60 ? "over 60%" : "about 45%", "the overall female share");
+      out.push(near(v.overall, 46.1, 0.3)
+        ? { ok: true, msg: "46.1% female overall: close to even. Hold that thought, because the slices are not." }
+        : { ok: false, msg: `${v.overall}%? The teacher got 46.1% on the training split. Copy the <em>overall</em> line from the bios run.` });
+    }
+    if (ok(v.balanced)) {
+      compare("p-balanced", v.balanced >= 20 ? "nearly all 28" : v.balanced === 0 ? "none of them" : "about a quarter", "the balanced jobs");
+      out.push(v.balanced === 6
+        ? { ok: true, msg: "6 of 28 jobs between 40% and 60%, under a balanced total. The skews in both directions cancel out. Slice before you trust a total." }
+        : { ok: false, msg: `${v.balanced} jobs? The teacher got 6 (professor, personal trainer, painter, poet, physician, journalist). Did you run it with the default band?` });
+    }
+    if (ok(v.band35)) {
+      out.push(v.band35 === 12
+        ? { ok: true, msg: "12 of 28 with a wider band: the answer doubled because you moved a line. Where to draw it is a decision, so write it next to the chart." }
+        : { ok: false, msg: `${v.band35}? The teacher got 12 with <code>--band 35 65</code>.` });
+    }
+    if (ok(v.largest)) {
+      out.push(near(v.largest, 29.8, 0.3)
+        ? { ok: true, msg: "Professor is 29.8% of all rows, and it's 45% female. One big slice near the middle pulls the total toward balance. In a 100% bar it looks the same size as rapper (911 rows)." }
+        : { ok: null, msg: `${v.largest}%? The teacher got professor at 29.8%. Use the <em>largest</em> line.` });
+    }
+    if (ok(v.news)) {
+      compare("p-news", v.news < 15 ? "under 15%" : v.news < 40 ? "about 30%" : "about 50%", "the news she share");
+      out.push(near(v.news, 11.2, 0.3)
+        ? { ok: true, msg: "News: 11.2% she. Only 1.8% of the articles contain any she-pronoun at all, against 14.7% for he." }
+        : { ok: false, msg: `${v.news}%? The teacher got 11.2%. Copy the <em>she share</em> column, not the % of docs.` });
+    }
+    if (ok(v.wiki) && ok(v.bios)) {
+      out.push(near(v.wiki, 25.0, 0.3) && near(v.bios, 45.4, 0.3)
+        ? { ok: true, msg: "Wikipedia 25%, bios 45%. Three sources, three different answers: mix them and the biggest source sets the total. Chart per source." }
+        : { ok: null, msg: `The teacher got Wikipedia 25.0% and bios 45.4%. Yours: ${v.wiki}% and ${v.bios}%.` });
+    }
+    if (!out.length) out.push({ ok: null, msg: "Fill in at least the overall share and the balanced count from step 3." });
+    return out;
+  };
+</script>
+<script src="../assets/components.js"></script>
+<script src="../assets/barchart.js"></script>
+</body>
+</html>

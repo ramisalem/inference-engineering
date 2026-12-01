@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attention Heat Maps</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body data-lesson="genl-0001">
+<div class="page">
+  <nav class="topnav">
+    <span class="brand">Inference Engineering</span>
+    <a href="../reference/syllabus.html">Syllabus</a>
+    <a href="../reference/schedule.html">Schedule</a>
+    <a href="../reference/nca-genl.html">NCA-GENL</a>
+    <a href="../reference/model-selection.html">Model selection</a>
+    <button class="theme-toggle" type="button"></button>
+  </nav>
+
+  <article>
+    <span class="eyebrow">NCA-GENL · Lesson 1 · Data Analysis</span>
+    <h1>Heat maps for attention weights</h1>
+    <p class="subtitle">Pull the real attention weights out of a small model on your Mac, draw them, and learn what the picture can and can't tell you.</p>
+    <div class="meta"><span>Exam domain: Data Analysis (14%)</span><span>~60 minutes</span><span>Lab on your Mac with Python</span><span>Models already cached (1.7 GB)</span></div>
+    <div class="covers">Exam topics:
+      <span class="tag"><strong>Visualizing transformer attention weights</strong></span><span class="tag">Understanding the attention mechanism</span><span class="tag">Encoder vs decoder</span>
+      · Main course preview: <span class="tag">Attention (L5)</span><span class="tag">KV cache (L6)</span><span class="tag">FlashAttention (L11)</span>
+    </div>
+
+    <div class="key">
+      <span class="box-label">By the end of this lesson you can</span>
+      <ul>
+        <li>read an attention heat map: which axis is which, and what every row adds up to;</li>
+        <li>say why a heat map, and not a bar, line or scatter chart, is the right picture for attention;</li>
+        <li>tell a decoder's map (GPT, Llama, Qwen) from an encoder's (BERT) at a glance;</li>
+        <li>get real attention weights out of a Hugging Face model, and explain why the fast path won't give them to you;</li>
+        <li>say what a heat map can't prove about how a model decided.</li>
+      </ul>
+    </div>
+
+    <p class="mission-link">Why this matters for your mission: this is a Data Analysis topic on the NCA-GENL exam, so expect a "which chart?" question. For an inference engineer, this picture is also the thing every fast attention kernel works hard <em>not</em> to build, and its triangle shape is the reason the KV cache works. You'll meet both again in Lessons 6 and 11.</p>
+
+    <h2>Warm-up: the main course from memory</h2>
+    <div class="exercise-set">
+      <div class="mcq" id="w-prefill">
+        <p class="prompt">In Lesson 1, a much longer prompt raised one metric a lot and barely moved the other. Which one grew, and why?</p>
+        <ul>
+          <li data-correct>TTFT, because prefill must read the whole prompt first</li>
+          <li>ITL, because every new token rereads the whole prompt</li>
+          <li>TTFT, because the model writes a much longer answer</li>
+          <li>ITL, because the server queues longer prompts behind others</li>
+        </ul>
+        <div class="explanation">Prefill processes the entire prompt before the first token can appear, so TTFT grows with prompt length. ITL barely moved: 1,412 prompt tokens only took it from ~18.5 to 22.8 ms. Today you'll see the matrix behind prefill: every prompt token attending to every earlier one.</div>
+      </div>
+      <div class="mcq" id="w-thinking">
+        <p class="prompt">From Lesson 3: why did thinking make each request cost ~10× more, even though the answers were one word long?</p>
+        <ul>
+          <li data-correct>Thinking tokens are output tokens, decoded and billed too</li>
+          <li>Thinking needs a bigger model, costing more per token</li>
+          <li>Thinking makes the prompt longer, so input costs rise</li>
+          <li>Thinking turns off batching, so the server costs more</li>
+        </ul>
+        <div class="explanation">Same 1.7B model with thinking on or off. With thinking on, ~300 thought tokens came before each answer, and every one was decoded at your ITL and billed as output (~302 vs ~9 output tokens).</div>
+      </div>
+    </div>
+
+    <h2>What attention weights are</h2>
+    <p>Inside a transformer, each token builds its next meaning as a <em>weighted mix</em> of the tokens it can see. The weights say how much of each one to take. When the model reads "it" in "The animal didn't cross the street because it was too tired", the Illustrated Transformer puts it this way: "self-attention allows it to associate 'it' with 'animal'".<span class="sn-ref"></span><span class="sidenote">Jay Alammar, <a href="https://jalammar.github.io/illustrated-transformer/">"The Illustrated Transformer"</a>, the self-attention section. The KodeKloud article for this topic links to it too.</span></p>
+    <p>The weights come from one formula in the original transformer paper:<span class="sn-ref"></span><span class="sidenote">Vaswani et al., <a href="https://arxiv.org/abs/1706.03762">"Attention Is All You Need"</a> (2017), §3.2.1 "Scaled Dot-Product Attention".</span></p>
+    <div class="formula">Attention(Q, K, V) = softmax( Q·Kᵀ / √d<sub>k</sub> ) · V</div>
+    <p>You don't need the algebra today, only the middle part. <code>softmax(Q·Kᵀ/√d<sub>k</sub>)</code> is a table with one row per token doing the looking (the <strong>query</strong>) and one column per token being looked at (the <strong>key</strong>). Softmax "normalizes the scores so they're all positive and add up to 1", so <strong>every row is a budget of 1.0</strong> that the token spreads over the tokens it can see.</p>
+    <p>A model has many of these tables: one per <strong>head</strong> in each <strong>layer</strong>. Qwen3-0.6B, today's model, has 28 layers of 16 heads, so one 13-token sentence gives 448 tables of 13×13 weights. The question is how to look at them.</p>
+
+    <h2>Why a heat map</h2>
+    <p>The data is a matrix: every token paired with every other token. A chart for it has to show <em>all the pairs at once</em>, and only one of the usual charts does.<span class="sn-ref"></span><span class="sidenote">This is the reasoning of the KodeKloud lesson "Unveiling Transformer Insights: Why Heat Maps Rock for Attention Weights" in the <a href="https://learn.kodekloud.com/learn/courses/nvidia-generative-ai-llms-associate-certification">NCA-GENL course</a>, Data Analysis module.</span></p>
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>Chart</th><th>Good for</th><th>For attention weights</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Heat map</strong></td><td>a value for every (row, column) pair</td><td>✓ queries down the side, keys along the top, colour = weight</td></tr>
+        <tr><td>Bar chart</td><td>one value per category</td><td>one token's row at a time; you'd need n charts</td></tr>
+        <tr><td>Line chart</td><td>a value changing over time</td><td>tokens aren't a time series, and lines invent trends between them</td></tr>
+        <tr><td>Scatter plot</td><td>two numeric variables</td><td>tokens are categories, and the weight is a third variable</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p>Here's one, from an <em>encoder</em> model (DistilBERT, a small BERT) reading today's sentence. Hover over or tap a cell. Then try the row for "it".</p>
+    <figure class="heatmap" data-src="attn-data" data-views="b-l4h0">
+      <figcaption>DistilBERT, layer 4, head 0. [CLS] and [SEP] are special tokens BERT adds at the start and end. Every row sums to 1.</figcaption>
+    </figure>
+
+    <h2>Predict first</h2>
+    <p>Today's main model is <strong>Qwen3-0.6B</strong>, a <em>decoder</em> like GPT and Llama, the kind of model you serve in this course. Lock in your guesses before the lab.</p>
+    <div class="prediction" id="p-upper" data-options="all exactly zero|small but not zero|as bright as below">
+      <p class="prompt">In Qwen3's maps, what's in the cells <strong>above the diagonal</strong> (a token looking at a later token)?</p>
+    </div>
+    <div class="prediction" id="p-sink" data-options="under 10%|about a third|over half">
+      <p class="prompt">Averaged over all 448 heads, how much of each token's attention goes to the <strong>very first token</strong>, "The"?</p>
+    </div>
+    <div class="prediction" id="p-wide" data-options="not at all|a little|it flips to “street”">
+      <p class="prompt">Change the last word from "tired" to "wide", so "it" now means the street. How much does Qwen3's row for <strong>"it"</strong> change?</p>
+    </div>
+
+    <h2>Lab: draw a real model's attention</h2>
+    <div class="lab">
+      <span class="box-label">Lab · ~30 minutes · your Mac</span>
+      <p>The tool is <a href="../labs/tools/attention_map.py"><code>labs/tools/attention_map.py</code></a>. It runs one sentence through a Hugging Face model, saves a heat map PNG to <code>portfolio/figures/</code>, and prints three checks: do rows sum to 1, is the map causal, and how much attention lands on the first token. This is your first lab in Python with PyTorch, a little ahead of Lesson 4.</p>
+      <ol class="checklist" id="lab-steps">
+        <li><strong>Open the lab environment.</strong> It's already set up on your Mac (Python 3.12, torch 2.14.1, transformers 5.20.2, matplotlib; ~770 MB):
+<pre><code>cd ~/Desktop/learning
+git pull
+source .venv-labs/bin/activate
+python -c "import torch, transformers; print(torch.__version__, transformers.__version__, torch.backends.mps.is_available())"</code></pre>
+          You should see <code>2.14.1 5.20.2 True</code>. Your disk has only ~8 GB free, so don't pull other models for this lab. If <code>.venv-labs</code> is missing (a new machine), make it with <code>uv venv --python 3.12 .venv-labs &amp;&amp; VIRTUAL_ENV=.venv-labs uv pip install torch transformers matplotlib</code>. Every new terminal needs the <code>source</code> line again.</li>
+        <li><strong>See the fast path refuse.</strong> Ask a model for its attention weights the default way:
+<pre><code>python labs/genl-0001-attention/sdpa_check.py</code></pre>
+          It's five lines: <a href="../labs/genl-0001-attention/sdpa_check.py">read it</a> first. It loads the model the normal way and asks for <code>output_attentions=True</code>.
+          Qwen3-0.6B is already in your Hugging Face cache from the teacher's run (on a new machine it downloads ~1.5 GB first). Ignore the load report about <code>UNEXPECTED</code> keys: <code>AutoModel</code> loads the model without its word-prediction layer. Then you'll get a warning that <code>sdpa</code> "does not support <code>output_attentions=True</code>", then <code>sdpa ()</code>: an empty tuple, no weights. The tool loads the model with <code>attn_implementation="eager"</code> instead. You'll see why in "The inference angle" below.</li>
+        <li><strong>Run the tool.</strong> Default sentence, layer 0, head 0, plus a search across all 448 heads for the one that links "it" to "animal":
+<pre><code>python labs/tools/attention_map.py --find it animal
+open portfolio/figures/attn-qwen3-0.6b-L0-H0.png</code></pre>
+          Read the three check lines at the top before you look at the picture.
+          <div class="jot" id="j-checks" data-label="The three checks"><p class="prompt">Which of your three predictions do the checks already settle, and were you right?</p></div></li>
+        <li><strong>Draw the "it" head.</strong> Take the top head from the <code>--find</code> list (the teacher got layer 6, head 1), then all 16 heads of that layer side by side:
+<pre><code>python labs/tools/attention_map.py --layer 6 --head 1
+python labs/tools/attention_map.py --layer 6 --grid
+open portfolio/figures/attn-qwen3-0.6b-L6-H1.png portfolio/figures/attn-qwen3-0.6b-L6-grid.png</code></pre>
+          <div class="jot" id="j-head" data-label="One head vs its layer"><p class="prompt">In one sentence: what does head 1 do that most other heads in layer 6 don't?</p></div></li>
+        <li><strong>Change one word.</strong> Same head, but now "it" is the street:
+<pre><code>python labs/tools/attention_map.py --layer 6 --head 1 --find it street \
+  --text "The animal didn't cross the street because it was too wide." \
+  --out portfolio/figures/attn-qwen3-0.6b-L6-H1-wide.png</code></pre>
+          Compare the "it" line (row 8) in the "where each token looks hardest" list with step 4's.
+          <div class="jot" id="j-wide" data-label="The wide test"><p class="prompt">Did the "it" row change? Look at where "wide" sits in the sentence, then say why it could or couldn't.</p></div></li>
+        <li><strong>Now an encoder.</strong> DistilBERT (~270 MB, also cached) with both sentences:
+<pre><code>python labs/tools/attention_map.py --model distilbert-base-uncased --layer 4 --head 0 --find it animal
+python labs/tools/attention_map.py --model distilbert-base-uncased --layer 4 --head 0 --find it animal \
+  --text "The animal didn't cross the street because it was too wide." \
+  --out portfolio/figures/attn-distilbert-L4-H0-wide.png
+open portfolio/figures/attn-distilbert*.png</code></pre>
+          <div class="jot" id="j-bert" data-label="Encoder vs decoder"><p class="prompt">What shape is BERT's map, and what happened to its "it" → "animal" weight when you changed the last word?</p></div></li>
+        <li><strong>Explore all 448 maps.</strong> So far you've looked at a few heads as PNGs. This step saves <em>every</em> layer and head to one file, so you can flip through them in the browser:
+<pre><code>python labs/tools/attention_map.py --no-plot --json portfolio/data/genl-0001-attn.json</code></pre>
+          Then: (1) scroll down to <em>Compare with your teacher's run</em> and click it open; (2) above the big heat map, press <strong>Load my JSON</strong> and pick <code>~/Desktop/learning/portfolio/data/genl-0001-attn.json</code> (in the Finder window, ⌘⇧G lets you type the path); (3) two new menus appear, <em>layer</em> and <em>head</em>. Change them and watch the picture. The file stays in your browser; nothing is uploaded.
+          Look for one of these four kinds of head, and note its layer and head number:
+          <ul>
+            <li><strong>Sink:</strong> nearly everything in the first column (try layer 16, head 15).</li>
+            <li><strong>Previous token:</strong> a bright line just <em>below</em> the diagonal; each word looks at the word before it (layer 15, head 3).</li>
+            <li><strong>Self:</strong> a bright main diagonal; each word looks at itself (layer 6, head 7).</li>
+            <li><strong>Specialist:</strong> one bright cell that means something, like "it" → "animal" (layer 6, head 1).</li>
+          </ul>
+          Optional: add <code>--text "your own sentence"</code> to the command and load that file instead.
+          <div class="jot" id="j-explore" data-label="One pattern I found"><p class="prompt">Name one head (layer and head number), which of the four kinds it is, and what it seems to do.</p></div></li>
+        <li><strong>Check your numbers</strong> in the form below, then log the lab in <a href="../portfolio/LOG.md"><code>portfolio/LOG.md</code></a> under <em>GENL-0001</em>: paste your write-ups (button below) and attach the L6 grid PNG.</li>
+      </ol>
+      <div class="jot-collect" data-heading="**Lab write-ups:**"></div>
+    </div>
+
+    <form class="lab-results" data-check="genl01" id="genl01-results">
+      <p><strong>Your results.</strong> From the tool's output. Fill in any subset, then check.</p>
+      <div class="grid">
+        <label>Rows sum to 1: min (step 3)<input name="rows" inputmode="decimal"></label>
+        <label>Causal: largest weight above the diagonal<input name="upper" inputmode="decimal"></label>
+        <label>Sink share, every layer and head (%)<input name="sink" inputmode="decimal"></label>
+        <label>Qwen L6 H1 · "it" → "animal", tired<input name="q_tired" inputmode="decimal"></label>
+        <label>Qwen L6 H1 · "it" → "animal", wide<input name="q_wide" inputmode="decimal"></label>
+        <label>BERT L4 H0 · "it" → "animal", tired<input name="b_tired" inputmode="decimal"></label>
+        <label>BERT L4 H0 · "it" → "animal", wide<input name="b_wide" inputmode="decimal"></label>
+      </div>
+      <button class="btn" type="submit">Check my results</button>
+    </form>
+    <p class="muted" style="font-size:.85rem">Where to find them: the "it" → "animal" weights are in the <code>--find</code> lists. For the wide runs, look at row 8 (Qwen) or row 10 (BERT) and the column for "animal".</p>
+
+    <details>
+      <summary>Compare with your teacher's run (open after you've run your own)</summary>
+      <p>Run on your Mac on 26 Oct 2026: torch 2.14.1, transformers 5.20.2, float32 on CPU. Qwen3-0.6B splits the sentence into 13 tokens and DistilBERT into 16.</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>Check</th><th class="num">Qwen3-0.6B (decoder)</th><th class="num">DistilBERT (encoder)</th></tr></thead>
+        <tbody>
+          <tr><td>Rows sum to 1 (min, max)</td><td class="num">1.0000, 1.0000</td><td class="num">1.0000, 1.0000</td></tr>
+          <tr><td>Largest weight above the diagonal</td><td class="num">0.0000 (causal)</td><td class="num">1.0000 (not causal)</td></tr>
+          <tr><td>Share to the first token, all heads</td><td class="num">68% (“The”)</td><td class="num">11% ([CLS])</td></tr>
+          <tr><td>Best "it" → "animal" head</td><td class="num">L6 H1: 0.85</td><td class="num">L4 H0: 0.61</td></tr>
+          <tr><td>Same head, "…too wide."</td><td class="num">0.85 (unchanged)</td><td class="num">0.26 (“street”: 0.09)</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <figure class="heatmap" data-src="attn-data" data-views="q-l6h1,q-l6h1-wide,q-l21,q-l0,b-l4h0,b-l4h0-wide" data-upload>
+        <figcaption>Pick a map from the list, or load your own <code>--json</code> file. "Boost faint cells" stretches the colour scale so small weights show. Rounded to 2 decimals.</figcaption>
+      </figure>
+      <p><strong>Qwen's rows 0–10 were identical in both sentences</strong>, to every decimal, in all 448 heads. Only the last two rows ("tired"/"wide" and the full stop) changed.</p>
+    </details>
+
+    <h2>Reading what you saw</h2>
+    <h3>1. The triangle: a decoder can't look ahead</h3>
+    <p>In a decoder, every cell above the diagonal is exactly 0. The model generates text left to right, so a token is only allowed to attend to itself and the tokens before it. The scores for later tokens are set to −∞ before softmax, which turns them into 0. 3Blue1Brown: "we would never want words that appear <em>later</em> in the input to influence words that appear <em>earlier</em>".<span class="sn-ref"></span><span class="sidenote">3Blue1Brown, <a href="https://www.3blue1brown.com/lessons/attention">"Attention in transformers, step-by-step"</a> (Deep Learning, chapter 6), the masking section. Careful: the video draws the grid the other way round, so its <em>columns</em> sum to 1. Hugging Face and today's tool put queries on the rows.</span> An encoder like BERT reads the whole sentence at once, so its map is a full square.</p>
+    <p>That's why the "wide" test came out as it did. "it" is token 8 and "wide" is token 11. When Qwen computes the row for "it", the word "wide" is in the masked-off future, so the row <em>can't</em> change. BERT can see "wide", and its "it" row did move.</p>
+
+    <h3>2. The bright first column: an attention sink</h3>
+    <p>In most of Qwen's heads, the first column is the brightest: 68% of all attention went to "The", a word that carries almost no meaning. Xiao et al. named this an <strong>attention sink</strong>: models put "strong attention scores towards initial tokens as a 'sink' even if they are not semantically important".<span class="sn-ref"></span><span class="sidenote">Xiao, Tian, Chen, Han and Lewis, <a href="https://arxiv.org/abs/2309.17453">"Efficient Streaming Language Models with Attention Sinks"</a> (2023). Their StreamingLLM keeps the first tokens' keys and values in the cache for this reason. In the teacher's run the sink was ~20% in layers 0–2 and 60–89% from layer 3 on.</span> Softmax forces every row to spend its full budget of 1, so a head with nothing useful to look at parks its attention there. This matters for serving: if a long-context cache throws away the first tokens to save memory, quality collapses. Keeping them "will largely recover the performance of window attention". On a heat map, a bright first column means "sink", not "important word".</p>
+
+    <h3>3. Specialist heads</h3>
+    <p>Most heads don't link "it" to anything useful. The average weight from "it" to "animal" across all 448 heads was 0.04. A few heads specialize. In Qwen, layer 6 head 1 puts 0.85 there. Clark et al. found the same in BERT: "certain attention heads correspond well to linguistic notions of syntax and coreference", and others just attend to "delimiter tokens" or "specific positional offsets" such as the previous token.<span class="sn-ref"></span><span class="sidenote">Clark, Khandelwal, Levy and Manning, <a href="https://arxiv.org/abs/1906.04341">"What Does BERT Look At? An Analysis of BERT's Attention"</a> (2019). Coreference means working out which earlier word a pronoun like "it" refers to.</span> This is why you look at one head at a time, or at a grid of them. An average over all heads blurs the specialists away.</p>
+
+    <h3>4. What a heat map can't prove</h3>
+    <p>The KodeKloud article says heat maps show how a model "reasons". Be careful with that. Jain and Wallace tested it and found that attention weights "are frequently uncorrelated with gradient-based measures of feature importance", and that "one can identify very different attention distributions that nonetheless yield equivalent predictions."<span class="sn-ref"></span><span class="sidenote">Jain and Wallace, <a href="https://arxiv.org/abs/1902.10186">"Attention is not Explanation"</a> (NAACL 2019). The debate continued: Wiegreffe and Pinter replied with <a href="https://arxiv.org/abs/1908.04626">"Attention is not not Explanation"</a> (2019). The fair summary is that attention is a clue, not a proof.</span> Your own run shows it too. Qwen's "it" head points at "animal" even when "it" means the street. That head isn't resolving the pronoun; at that point it can't even see the word that decides it. A heat map tells you <em>where a head looks</em>. It doesn't tell you <em>why the model decided</em>.</p>
+
+    <h2>The inference angle</h2>
+    <p>The table grows with the <strong>square</strong> of the sequence length: 3Blue1Brown notes that its size is "the square of the context size". 13 tokens gave 169 weights per head. 8,192 tokens give 67 million per head, per layer. FlashAttention computes exactly the same result, but it "uses tiling to reduce the number of memory reads/writes between GPU high bandwidth memory (HBM) and GPU on-chip SRAM", so the full table never gets written to GPU memory.<span class="sn-ref"></span><span class="sidenote">Dao et al., <a href="https://arxiv.org/abs/2205.14135">"FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness"</a> (2022). PyTorch's <code>scaled_dot_product_attention</code> (SDPA), the default in transformers, uses fused kernels like this. You'll benchmark both in Lesson 11.</span> That's what you saw in step 2: the default <code>sdpa</code> path has no table to give back, so transformers 5.20.2 warns and returns nothing. <code>"eager"</code> is the slow, plain PyTorch path that builds the whole table. So <strong>you can't read attention maps from a production server</strong> running vLLM or TensorRT-LLM. You reload the same model with eager attention, offline, on sample prompts.</p>
+    <p>The triangle has a second payoff. Qwen's first 11 rows were identical whatever came later. Earlier tokens never need recomputing when a new token arrives. So their keys and values can be computed once and stored, which is the <strong>KV cache</strong> (Lesson 6). The new token only adds one new row at the bottom of the table.</p>
+
+    <h2>Exercises</h2>
+    <p>Exam-style, from memory first.</p>
+    <div class="exercise-set">
+      <div class="mcq" id="q-chart">
+        <p class="prompt">A data scientist wants to show how strongly each word in a 20-token sentence attends to every other word, in one figure. Which visualization fits best?</p>
+        <ul>
+          <li data-correct>A heat map, tokens on rows and columns</li>
+          <li>A bar chart of each token's total weight</li>
+          <li>A line chart of weights along the sentence</li>
+          <li>A scatter plot of query against key index</li>
+        </ul>
+        <div class="explanation">The data is a 20×20 matrix: a value for every (query, key) pair. Only a heat map shows every pair at once, with colour as the weight. A bar chart shows one value per token, a line chart invents a trend between unrelated tokens, and a scatter plot has no good place for the weight itself.</div>
+      </div>
+
+      <div class="mcq" id="q-triangle">
+        <p class="prompt">In a heat map from a GPT-style model, every cell above the diagonal is exactly zero. Why?</p>
+        <ul>
+          <li data-correct>Each token may only attend to earlier tokens</li>
+          <li>The tokenizer drops tokens after the current one</li>
+          <li>The model was never trained on later tokens</li>
+          <li>Softmax rounds the very smallest weights to zero</li>
+        </ul>
+        <div class="explanation">A decoder uses a causal mask: scores for later tokens become −∞ before softmax, so their weights are exactly 0. That's what makes left-to-right generation, and the KV cache, work. An encoder such as BERT has no mask, so its map is a full square.</div>
+      </div>
+
+      <div class="mcq" id="q-sink">
+        <p class="prompt">In most heads of a decoder's later layers, the first column is by far the brightest. What's the best reading?</p>
+        <ul>
+          <li data-correct>An attention sink, not a sign the word matters</li>
+          <li>The first word carries most of the sentence's meaning</li>
+          <li>The colour scale was set wrongly for this plot</li>
+          <li>The model is broken and must be trained again</li>
+        </ul>
+        <div class="explanation">Every row must spend a budget of 1, and heads with nothing useful to attend to park it on the first token. Xiao et al. call this an attention sink. In your run it took 68% of all attention, on the word "The". It also explains why long-context caches keep the first tokens.</div>
+      </div>
+
+      <div class="mcq" id="q-eager">
+        <p class="prompt">You call a Hugging Face model with <code>output_attentions=True</code> and get no weights back. What's the most likely cause?</p>
+        <ul>
+          <li data-correct>It runs a fused kernel that never stores them</li>
+          <li>The sentence was too short to need any attention</li>
+          <li>Attention weights only exist while a model is training</li>
+          <li>The tokenizer removed the special tokens that it needs</li>
+        </ul>
+        <div class="explanation">The default SDPA path (and FlashAttention) compute attention in tiles and never write the full matrix out, so there's nothing to return. Load the model with <code>attn_implementation="eager"</code> to get the weights, and expect it to be slower and use more memory.</div>
+      </div>
+
+      <div class="mcq" id="q-explain">
+        <p class="prompt">A heat map shows that one head links "it" strongly to "animal". What can you safely conclude?</p>
+        <ul>
+          <li data-correct>In that head, "it" looks mostly at "animal"</li>
+          <li>The model resolved "it" by using that head</li>
+          <li>Every other transformer would link "it" to "animal"</li>
+          <li>Removing that head would change the model's answer</li>
+        </ul>
+        <div class="explanation">A heat map shows where a head looks, nothing more. Jain and Wallace found that very different attention patterns can give the same prediction. Your own run had Qwen's head point at "animal" even when "it" meant the street. To claim a head <em>causes</em> an answer, you'd have to remove or change it and measure, like an ablation study (an Experimentation topic).</div>
+      </div>
+
+      <div class="mcq" id="q-encoder">
+        <p class="prompt">You're shown two attention maps for the same sentence. One is a full square, the other a lower triangle. Which models made them?</p>
+        <ul>
+          <li data-correct>Square: an encoder like BERT. Triangle: a decoder like GPT.</li>
+          <li>Square: a decoder like GPT. Triangle: an encoder like BERT.</li>
+          <li>Square: a model in training. Triangle: the same model serving.</li>
+          <li>Square: one attention head. Triangle: the mean of all heads.</li>
+        </ul>
+        <div class="explanation">Encoders (BERT, DistilBERT) read the whole input at once, so every token can attend to every other token. Decoders (GPT, Llama, Qwen) are causal, so a token sees only itself and earlier tokens. Averaging heads keeps the triangle, because every head has zeros in the same places.</div>
+      </div>
+
+      <div class="numeric" id="n-count" data-answer="75712" data-tol="0.001" data-unit="weights">
+        <p class="prompt">Qwen3-0.6B has 28 layers with 16 attention heads each. How many attention weights does it compute for one 13-token sentence?</p>
+        <div class="solution">Each head makes a 13×13 = 169 table. 28 × 16 = 448 heads. 448 × 169 = <strong>75,712</strong> weights. About half are masked zeros: the triangle has 13 × 14 ÷ 2 = 91 live cells per head.</div>
+      </div>
+
+      <div class="numeric" id="n-memory" data-answer="128" data-tol="0.02" data-unit="MiB">
+        <p class="prompt">One head, one layer, an 8,192-token prompt, each weight stored in fp16 (2 bytes). How much memory would the full attention table take, in MiB (1 MiB = 1,048,576 bytes)?</p>
+        <div class="solution">8,192 × 8,192 = 67,108,864 weights × 2 bytes = 134,217,728 bytes = <strong>128 MiB</strong>. For all 16 heads of one layer that's 2 GiB, just for a table that softmax then multiplies by V. That's why FlashAttention computes it in tiles and never writes it out, and why <code>eager</code> attention runs out of memory on long prompts.</div>
+      </div>
+
+      <div class="explain" id="e-dashboard">
+        <p class="prompt">A product manager asks for a dashboard that shows live attention heat maps from your production server (vLLM with FlashAttention). In two or three sentences, say why that won't work and what you'd offer instead.</p>
+        <div class="model-answer"><strong>Model answer.</strong> The fast attention kernels never build the full attention table. That's exactly how they're fast, so there are no weights to show, and switching production to eager attention would make every request slower and use memory that grows with the square of the prompt length. Instead, we can reload the same model offline with eager attention and draw heat maps for a sample of real prompts. And we should treat them as clues about where heads look, not proof of why the model answered as it did.</div>
+      </div>
+    </div>
+
+    <div class="scoreboard"></div>
+
+    <h2>Make it stick</h2>
+    <p>On <strong>day 3</strong>, press <em>Reset exercises</em> here and on <a href="0003-choosing-a-model.html">Lesson 3</a>, and do both sets mixed together. On <strong>day 7</strong>, redo this lesson alone, then take the KodeKloud quiz for "Visualizing transformer attention weights". The exam facts are on the <a href="../reference/nca-genl.html">NCA-GENL page</a>'s cheat sheet, with the whole syllabus mapped to this course.</p>
+
+    <div class="source">
+      <span class="box-label">Primary source · watch after the lab (~30 min)</span>
+      <p>3Blue1Brown, <a href="https://www.3blue1brown.com/lessons/attention"><strong>"Attention in transformers, step-by-step"</strong></a> (Deep Learning, chapter 6). It builds the attention grid you drew today from queries and keys, with masking and the context-size problem, and it's the clearest picture of attention anywhere. Remember that it draws the grid transposed. Then, if you want the BERT side, read §3–4 of <a href="https://arxiv.org/abs/1906.04341">Clark et al.</a>, and try <a href="https://github.com/jessevig/bertviz">BertViz</a> in Colab: its "model view" is your <code>--grid</code> for every layer at once.</p>
+    </div>
+
+    <div class="source">
+      <span class="box-label">Talk to practitioners</span>
+      <p>KodeKloud's own <a href="https://learn.kodekloud.com/learn/courses/nvidia-generative-ai-llms-associate-certification">course community</a> (see its second lesson, "How to reach out") is full of people sitting the same exam. Ask how the Data Analysis questions are worded in practice: chart choice only, or reading a given heat map too? For the interpretability debate, the <a href="https://discuss.huggingface.co/">Hugging Face forums</a> have threads on <code>output_attentions</code> with each attention backend.</p>
+    </div>
+
+    <div class="ask">
+      <span class="box-label">Ask your teacher</span>
+      <p>Ask anything that's unclear, for example "What are Q, K and V actually?" (Lesson 5 goes deep), or "How would I test whether head 6.1 really matters?" (an ablation: zero it out and measure). When you finish, paste your write-ups in the terminal or in your notes below, and name the next KodeKloud topic you want a GENL lesson for.</p>
+    </div>
+
+    <div class="pager">
+      <a href="../reference/nca-genl.html">← NCA-GENL track</a>
+      <a href="genl-0002-demographic-bias.html">Next: GENL 2: Demographic bias →</a>
+    </div>
+  </article>
+</div>
+
+<script type="application/json" id="attn-data">
+[{"id":"q-l0","label":"Qwen3-0.6B · layer 0, head 0 (early: looks nearby)","tokens":["The","animal","didn","'t","cross","the","street","because","it","was","too","tired","."],"m":[[1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.84,0.16,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.43,0.56,0.01,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.43,0.0,0.04,0.53,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.34,0.16,0.07,0.1,0.33,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.37,0.17,0.04,0.01,0.01,0.41,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.24,0.0,0.0,0.01,0.57,0.11,0.06,0.0,0.0,0.0,0.0,0.0,0.0],[0.25,0.04,0.02,0.02,0.0,0.54,0.01,0.11,0.0,0.0,0.0,0.0,0.0],[0.28,0.1,0.02,0.08,0.0,0.36,0.0,0.03,0.13,0.0,0.0,0.0,0.0],[0.35,0.03,0.03,0.02,0.0,0.23,0.0,0.17,0.08,0.08,0.0,0.0,0.0],[0.2,0.0,0.01,0.01,0.0,0.42,0.0,0.09,0.09,0.16,0.01,0.0,0.0],[0.3,0.06,0.03,0.01,0.0,0.28,0.01,0.01,0.15,0.11,0.02,0.02,0.0],[0.29,0.0,0.01,0.21,0.0,0.14,0.0,0.01,0.01,0.01,0.0,0.0,0.31]]},{"id":"q-l6h1","label":"Qwen3-0.6B · layer 6, head 1 (\"it\" → \"animal\")","tokens":["The","animal","didn","'t","cross","the","street","because","it","was","too","tired","."],"m":[[1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.94,0.07,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.95,0.03,0.01,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.53,0.3,0.06,0.11,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.7,0.2,0.03,0.05,0.01,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.7,0.06,0.05,0.07,0.05,0.07,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.64,0.0,0.0,0.01,0.03,0.03,0.29,0.0,0.0,0.0,0.0,0.0,0.0],[0.13,0.23,0.05,0.37,0.1,0.03,0.04,0.05,0.0,0.0,0.0,0.0,0.0],[0.03,0.85,0.03,0.05,0.01,0.0,0.0,0.0,0.02,0.0,0.0,0.0,0.0],[0.32,0.43,0.02,0.05,0.09,0.03,0.02,0.01,0.03,0.01,0.0,0.0,0.0],[0.83,0.02,0.01,0.02,0.03,0.01,0.01,0.01,0.01,0.03,0.02,0.0,0.0],[0.07,0.79,0.0,0.02,0.05,0.02,0.02,0.0,0.02,0.01,0.0,0.0,0.0],[0.6,0.05,0.03,0.05,0.01,0.0,0.02,0.04,0.01,0.0,0.0,0.0,0.19]]},{"id":"q-l6h1-wide","label":"Qwen3-0.6B · layer 6, head 1 · sentence ends \"too wide\"","tokens":["The","animal","didn","'t","cross","the","street","because","it","was","too","wide","."],"m":[[1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.94,0.07,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.95,0.03,0.01,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.53,0.3,0.06,0.11,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.7,0.2,0.03,0.05,0.01,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.7,0.06,0.05,0.07,0.05,0.07,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.64,0.0,0.0,0.01,0.03,0.03,0.29,0.0,0.0,0.0,0.0,0.0,0.0],[0.13,0.23,0.05,0.37,0.1,0.03,0.04,0.05,0.0,0.0,0.0,0.0,0.0],[0.03,0.85,0.03,0.05,0.01,0.0,0.0,0.0,0.02,0.0,0.0,0.0,0.0],[0.32,0.43,0.02,0.05,0.09,0.03,0.02,0.01,0.03,0.01,0.0,0.0,0.0],[0.83,0.02,0.01,0.02,0.03,0.01,0.01,0.01,0.01,0.03,0.02,0.0,0.0],[0.56,0.3,0.0,0.01,0.02,0.01,0.07,0.0,0.0,0.0,0.0,0.01,0.0],[0.58,0.07,0.04,0.05,0.01,0.01,0.02,0.04,0.01,0.0,0.0,0.0,0.17]]},{"id":"q-l21","label":"Qwen3-0.6B · layer 21, mean of 16 heads (the sink)","tokens":["The","animal","didn","'t","cross","the","street","because","it","was","too","tired","."],"m":[[1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.97,0.03,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.97,0.01,0.02,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.9,0.02,0.02,0.06,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.91,0.01,0.0,0.01,0.07,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.86,0.02,0.0,0.01,0.08,0.03,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[0.9,0.01,0.0,0.01,0.02,0.02,0.03,0.0,0.0,0.0,0.0,0.0,0.0],[0.86,0.03,0.01,0.03,0.02,0.01,0.02,0.03,0.0,0.0,0.0,0.0,0.0],[0.87,0.02,0.01,0.02,0.01,0.01,0.02,0.03,0.02,0.0,0.0,0.0,0.0],[0.89,0.02,0.0,0.01,0.01,0.01,0.02,0.01,0.01,0.01,0.0,0.0,0.0],[0.9,0.02,0.0,0.01,0.01,0.0,0.02,0.01,0.01,0.01,0.01,0.0,0.0],[0.86,0.02,0.01,0.01,0.01,0.0,0.01,0.02,0.01,0.01,0.01,0.03,0.0],[0.83,0.01,0.01,0.01,0.01,0.0,0.01,0.02,0.01,0.0,0.0,0.01,0.09]]},{"id":"b-l4h0","label":"DistilBERT · layer 4, head 0 (encoder: full square)","tokens":["[CLS]","the","animal","didn","'","t","cross","the","street","because","it","was","too","tired",".","[SEP]"],"m":[[0.01,0.04,0.28,0.01,0.0,0.0,0.01,0.01,0.04,0.01,0.01,0.01,0.01,0.04,0.01,0.52],[0.01,0.04,0.44,0.0,0.0,0.0,0.0,0.0,0.01,0.0,0.0,0.0,0.0,0.04,0.0,0.44],[0.01,0.01,0.44,0.0,0.0,0.0,0.0,0.0,0.01,0.0,0.0,0.0,0.0,0.01,0.01,0.52],[0.01,0.01,0.05,0.15,0.04,0.06,0.02,0.0,0.01,0.01,0.01,0.01,0.02,0.04,0.01,0.56],[0.0,0.01,0.01,0.03,0.04,0.01,0.01,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.87],[0.01,0.01,0.02,0.17,0.06,0.14,0.04,0.01,0.01,0.01,0.01,0.01,0.03,0.06,0.01,0.41],[0.01,0.01,0.05,0.01,0.01,0.01,0.25,0.01,0.04,0.0,0.0,0.0,0.0,0.03,0.01,0.57],[0.0,0.01,0.07,0.0,0.0,0.0,0.04,0.02,0.4,0.0,0.0,0.0,0.01,0.06,0.01,0.38],[0.01,0.0,0.07,0.0,0.0,0.0,0.0,0.0,0.21,0.0,0.0,0.0,0.0,0.01,0.01,0.68],[0.01,0.01,0.01,0.01,0.01,0.01,0.0,0.0,0.0,0.3,0.01,0.01,0.03,0.03,0.01,0.56],[0.01,0.02,0.61,0.01,0.01,0.0,0.0,0.0,0.02,0.0,0.0,0.0,0.01,0.11,0.01,0.18],[0.01,0.02,0.14,0.01,0.01,0.01,0.01,0.0,0.02,0.01,0.01,0.02,0.05,0.33,0.01,0.36],[0.01,0.01,0.02,0.01,0.01,0.01,0.0,0.01,0.01,0.03,0.01,0.01,0.19,0.14,0.01,0.53],[0.01,0.0,0.05,0.0,0.0,0.0,0.0,0.0,0.01,0.0,0.0,0.0,0.01,0.21,0.02,0.68],[0.0,0.01,0.01,0.01,0.0,0.0,0.0,0.0,0.0,0.04,0.0,0.0,0.01,0.01,0.01,0.9],[0.0,0.01,0.04,0.0,0.0,0.0,0.0,0.0,0.01,0.0,0.0,0.0,0.0,0.02,0.0,0.91]]},{"id":"b-l4h0-wide","label":"DistilBERT · layer 4, head 0 · sentence ends \"too wide\"","tokens":["[CLS]","the","animal","didn","'","t","cross","the","street","because","it","was","too","wide",".","[SEP]"],"m":[[0.01,0.04,0.22,0.01,0.0,0.0,0.01,0.01,0.06,0.01,0.0,0.01,0.02,0.03,0.02,0.56],[0.01,0.04,0.49,0.0,0.0,0.0,0.0,0.0,0.01,0.0,0.0,0.0,0.0,0.01,0.0,0.41],[0.01,0.01,0.41,0.0,0.0,0.0,0.0,0.0,0.01,0.0,0.0,0.0,0.0,0.0,0.01,0.54],[0.01,0.01,0.05,0.19,0.05,0.07,0.02,0.0,0.01,0.01,0.0,0.01,0.03,0.02,0.01,0.52],[0.0,0.01,0.01,0.03,0.05,0.01,0.01,0.0,0.0,0.01,0.0,0.0,0.01,0.0,0.0,0.86],[0.01,0.01,0.01,0.19,0.07,0.15,0.04,0.0,0.01,0.02,0.01,0.01,0.06,0.03,0.01,0.38],[0.01,0.01,0.04,0.01,0.01,0.01,0.24,0.0,0.03,0.0,0.0,0.0,0.01,0.04,0.01,0.59],[0.01,0.01,0.05,0.0,0.0,0.0,0.02,0.02,0.4,0.0,0.0,0.0,0.01,0.06,0.01,0.4],[0.01,0.0,0.06,0.0,0.0,0.0,0.0,0.0,0.22,0.0,0.0,0.0,0.0,0.01,0.01,0.68],[0.01,0.0,0.01,0.01,0.01,0.01,0.0,0.0,0.0,0.32,0.0,0.01,0.03,0.01,0.01,0.58],[0.01,0.02,0.26,0.01,0.01,0.0,0.01,0.01,0.09,0.0,0.01,0.01,0.02,0.32,0.01,0.22],[0.0,0.01,0.06,0.02,0.01,0.01,0.01,0.01,0.04,0.01,0.01,0.06,0.11,0.35,0.0,0.29],[0.0,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.02,0.01,0.02,0.29,0.15,0.01,0.42],[0.01,0.01,0.05,0.0,0.01,0.0,0.01,0.0,0.05,0.0,0.0,0.0,0.02,0.28,0.01,0.56],[0.0,0.01,0.01,0.01,0.0,0.0,0.0,0.0,0.0,0.05,0.0,0.0,0.01,0.01,0.01,0.88],[0.0,0.01,0.04,0.0,0.0,0.0,0.0,0.0,0.01,0.0,0.0,0.0,0.0,0.01,0.0,0.92]]}]
+</script>
+<script>
+  /* Lesson-specific checker for the results form (feedback loop for the lab). */
+  window.LabChecks = window.LabChecks || {};
+  LabChecks.genl01 = function (v) {
+    const out = [];
+    const ok = (x) => Number.isFinite(x);
+    const predicted = (id) => IECourse.store.get(IECourse.key(id), null);
+    const compare = (id, actual, label) => {
+      const p = predicted(id);
+      if (!p) return;
+      out.push(p === actual
+        ? { ok: true, msg: `Your prediction for ${label} (“${p}”) matches your data.` }
+        : { ok: false, msg: `You predicted ${label} would be “${p}”; your data says “${actual}”. Take two minutes on why before moving on.` });
+    };
+
+    if (ok(v.rows)) {
+      out.push(Math.abs(v.rows - 1) < 0.001
+        ? { ok: true, msg: "Every row sums to 1: each token spends a budget of exactly 1.0 across the tokens it can see. That's softmax." }
+        : { ok: false, msg: `Row sums of ${v.rows}? They should be 1.0000. Check you copied the <em>rows sum to 1</em> line, not the sink share.` });
+    }
+    if (ok(v.upper)) {
+      compare("p-upper", v.upper < 1e-6 ? "all exactly zero" : v.upper < 0.05 ? "small but not zero" : "as bright as below", "the cells above the diagonal");
+      out.push(v.upper < 1e-6
+        ? { ok: true, msg: "Above the diagonal is exactly 0: the causal mask. No token looks ahead, which is what lets a decoder generate left to right and cache the past." }
+        : { ok: false, msg: `A weight of ${v.upper} above the diagonal means this run wasn't causal. Did you copy the line from the DistilBERT run? Qwen's should be 0.0000.` });
+    }
+    if (ok(v.sink)) {
+      const s = v.sink > 1 ? v.sink : v.sink * 100;
+      compare("p-sink", s < 10 ? "under 10%" : s < 50 ? "about a third" : "over half", "the first token's share");
+      out.push({ ok: null, msg: `${Math.round(s)}% of all attention lands on the first token. It's an attention sink: the word itself doesn't matter, its position does. The teacher's run gave 68%.` });
+    }
+    if (ok(v.q_tired) && ok(v.q_wide)) {
+      const d = Math.abs(v.q_tired - v.q_wide);
+      compare("p-wide", d < 0.005 ? "not at all" : v.q_wide < 0.3 ? "it flips to “street”" : "a little", "Qwen's “it” row");
+      out.push(d < 0.005
+        ? { ok: true, msg: `Qwen's “it” → “animal” stayed at ${v.q_tired} with “wide”. It had to: “wide” comes after “it”, and a decoder's row can't see the future. The head points at “animal” whatever “it” means, so it isn't resolving the pronoun.` }
+        : { ok: false, msg: `Qwen's weight changed (${v.q_tired} → ${v.q_wide}). In a causal model it can't. Check both runs used --layer 6 --head 1, and that you read row 8 (“it”), not a later row.` });
+    }
+    if (ok(v.b_tired) && ok(v.b_wide)) {
+      out.push(v.b_wide < v.b_tired - 0.05
+        ? { ok: true, msg: `BERT's “it” → “animal” dropped from ${v.b_tired} to ${v.b_wide}: an encoder sees the whole sentence, so the last word can change earlier rows. It still didn't swing to “street” (the teacher saw 0.09), so this head isn't a clean pronoun resolver either.` }
+        : { ok: null, msg: `BERT's “it” → “animal” went ${v.b_tired} → ${v.b_wide}. The teacher saw 0.61 → 0.26. Check both runs used layer 4, head 0, and that you read row 10 (“it”) and the “animal” column.` });
+    }
+    if (ok(v.q_tired) && Math.abs(v.q_tired - 0.85) > 0.05)
+      out.push({ ok: null, msg: `Your L6 H1 “it” → “animal” is ${v.q_tired}; the teacher's was 0.85 with the same model in float32. A different sentence (punctuation counts) gives different tokens and weights.` });
+    if (!out.length) out.push({ ok: null, msg: "Fill in at least the causal check and the sink share from step 3." });
+    return out;
+  };
+</script>
+<script src="../assets/components.js"></script>
+<script src="../assets/heatmap.js"></script>
+</body>
+</html>
